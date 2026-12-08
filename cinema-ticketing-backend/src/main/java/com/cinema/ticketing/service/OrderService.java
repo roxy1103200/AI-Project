@@ -6,6 +6,9 @@ import com.cinema.ticketing.dto.CreateOrderRequest;
 import com.cinema.ticketing.dto.OrderView;
 import com.cinema.ticketing.dto.SeatLockResult;
 import com.cinema.ticketing.mq.OrderMessagePublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,12 +18,16 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,6 +37,8 @@ import java.util.UUID;
 @Service
 public class OrderService {
 
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
     private static final Duration SEAT_LOCK_TTL = Duration.ofMinutes(5);
     private static final Duration ORDER_TTL = Duration.ofMinutes(5);
     private static final int MAX_SEATS_PER_ORDER = 6;
@@ -50,10 +59,11 @@ public class OrderService {
     private final JdbcTemplate jdbcTemplate;
     private final StringRedisTemplate redisTemplate;
     private final OrderMessagePublisher orderMessagePublisher;
+    private final Clock clock;
     private com.cinema.ticketing.payment.PaymentStore paymentStore;
     private com.cinema.ticketing.payment.PaymentProperties paymentProperties;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public void configurePayments(com.cinema.ticketing.payment.PaymentStore store,
                                   com.cinema.ticketing.payment.PaymentProperties properties) {
         paymentStore = store;
@@ -66,11 +76,22 @@ public class OrderService {
         }
     }
 
+    @Autowired
     public OrderService(JdbcTemplate jdbcTemplate, StringRedisTemplate redisTemplate,
                         OrderMessagePublisher orderMessagePublisher) {
+        this(jdbcTemplate, redisTemplate, orderMessagePublisher, Clock.system(BEIJING));
+    }
+
+    public OrderService(JdbcTemplate jdbcTemplate, StringRedisTemplate redisTemplate,
+                        OrderMessagePublisher orderMessagePublisher, Clock clock) {
         this.jdbcTemplate = jdbcTemplate;
         this.redisTemplate = redisTemplate;
         this.orderMessagePublisher = orderMessagePublisher;
+        this.clock = clock.withZone(BEIJING);
+    }
+
+    private LocalDateTime now() {
+        return LocalDateTime.now(clock);
     }
 
     @Transactional
@@ -87,7 +108,8 @@ public class OrderService {
         if (!Long.valueOf(1L).equals(locked)) {
             throw new BusinessException(409, "部分座位已被其他用户锁定");
         }
-        return new SeatLockResult(screeningId, seatIds, LocalDateTime.now().plus(SEAT_LOCK_TTL));
+        runOnRollback(() -> safeUnlockSeats(screeningId, seatIds, owner));
+        return new SeatLockResult(screeningId, seatIds, now().plus(SEAT_LOCK_TTL));
     }
 
     @Transactional
@@ -114,12 +136,18 @@ public class OrderService {
         // 延迟直接传 ORDER_TTL，而不是拿 expireAt 减第二个 now()：多读一次时钟会让 TTL 比真实
         // 剩余时间短几毫秒，消息落在 expire_at 之前几毫秒，到期判断把它当「尚未到期」打回，
         // 每次自动取消都白烧一次重试（实测触发过一次）。
-        LocalDateTime expireAt = LocalDateTime.now().plus(ORDER_TTL);
+        LocalDateTime expireAt = now().plus(ORDER_TTL);
         long orderId = insertOrder(orderNo, userId, request.screeningId(), totalAmount, owner, expireAt);
         insertOrderItems(orderId, seatIds, screening.price());
         jdbcTemplate.update("INSERT INTO order_idempotency (user_id, request_id, order_no) VALUES (?, ?, ?)",
                 userId, request.requestId(), orderNo);
-        orderMessagePublisher.scheduleCancellation(orderNo, ORDER_TTL);
+        runAfterCommit(() -> {
+            try {
+                orderMessagePublisher.scheduleCancellation(orderNo, ORDER_TTL);
+            } catch (RuntimeException exception) {
+                log.warn("订单 {} 创建后发送超时取消延迟消息失败，将由对账任务兜底", orderNo, exception);
+            }
+        });
         return findOrder(userId, orderNo);
     }
 
@@ -140,11 +168,12 @@ public class OrderService {
         if (!"UNPAID".equals(order.status())) {
             throw new BusinessException(409, "当前订单状态不能支付: " + order.status());
         }
-        if (order.expireAt() == null || !order.expireAt().isAfter(LocalDateTime.now())) {
+        LocalDateTime currentTime = now();
+        if (order.expireAt() == null || !order.expireAt().isAfter(currentTime)) {
             throw new BusinessException(409, "订单已超时，请重新选座下单");
         }
-        // paid_at 同理：库生成的 CURRENT_TIMESTAMP 走的是数据库时区，返回给前端会差几个小时
-        LocalDateTime paidAt = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"));
+        // paid_at 与 expire_at 统一使用北京时间 Clock，避免跨宿主机时区偏差
+        LocalDateTime paidAt = currentTime;
         try {
             jdbcTemplate.update("INSERT INTO payment_transaction (payment_no, order_id, amount, status, paid_at) "
                             + "VALUES (?, ?, ?, 'SUCCESS', ?)",
@@ -160,7 +189,7 @@ public class OrderService {
         }
         jdbcTemplate.update("UPDATE order_item SET ticket_status = 'ISSUED' WHERE order_id = ?", order.id());
         jdbcTemplate.update("UPDATE ticket_order SET status = 'ISSUED' WHERE id = ? AND status = 'PAID'", order.id());
-        unlockSeats(order.screeningId(), order.seatIds(), order.lockOwner());
+        runAfterCommit(() -> safeUnlockSeats(order.screeningId(), order.seatIds(), order.lockOwner()));
         return findOrder(userId, orderNo);
     }
 
@@ -178,7 +207,8 @@ public class OrderService {
             throw new BusinessException(409, "订单中已有电影票验票入场，不能退票");
         }
         RefundPolicy policy = refundPolicy();
-        if (!order.startTime().isAfter(LocalDateTime.now().plusMinutes(policy.cutoffMinutes()))) {
+        LocalDateTime currentTime = now();
+        if (!order.startTime().isAfter(currentTime.plusMinutes(policy.cutoffMinutes()))) {
             throw new BusinessException(400, "已超过退票截止时间: " + policy.content());
         }
         int updated = jdbcTemplate.update(
@@ -188,7 +218,7 @@ public class OrderService {
         }
         jdbcTemplate.update("UPDATE order_item SET ticket_status = 'REFUNDED' WHERE order_id = ?", order.id());
         jdbcTemplate.update("INSERT INTO refund_record (order_id, amount, reason, status, refunded_at) VALUES (?, ?, ?, 'REFUNDED', ?)",
-                order.id(), order.totalAmount(), reason, LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")));
+                order.id(), order.totalAmount(), reason, currentTime);
         return findOrder(userId, orderNo);
     }
 
@@ -298,7 +328,7 @@ public class OrderService {
         LocalDateTime expireAt = JdbcTimes.asLocalDateTime(order.get("expire_at"));
         // 留 CANCEL_GRACE 的余量：延迟消息的 TTL 有毫秒级抖动，可能恰好比 expire_at 早一点点落地，
         // 那是正常现象而不是错误。只有确实还差得远（重试路径上提前送达的消息）才拒绝。
-        if (expireAt.isAfter(LocalDateTime.now().plus(CANCEL_GRACE))) {
+        if (expireAt.isAfter(now().plus(CANCEL_GRACE))) {
             throw new IllegalStateException("订单尚未到期: " + orderNo);
         }
         int updated = jdbcTemplate.update(
@@ -309,7 +339,9 @@ public class OrderService {
         }
         jdbcTemplate.update("UPDATE order_item SET ticket_status = 'CANCELLED' WHERE order_id = ?", order.get("id"));
         List<Long> seatIds = orderSeatIds(((Number) order.get("id")).longValue());
-        unlockSeats(((Number) order.get("screening_id")).longValue(), seatIds, (String) order.get("lock_owner"));
+        long screeningId = ((Number) order.get("screening_id")).longValue();
+        String lockOwner = (String) order.get("lock_owner");
+        runAfterCommit(() -> safeUnlockSeats(screeningId, seatIds, lockOwner));
         return true;
     }
 
@@ -329,12 +361,13 @@ public class OrderService {
             throw new BusinessException(409, "订单状态已变化，请刷新后重试");
         }
         jdbcTemplate.update("UPDATE order_item SET ticket_status = 'CANCELLED' WHERE order_id = ?", order.id());
-        unlockSeats(order.screeningId(), order.seatIds(), order.lockOwner());
+        runAfterCommit(() -> safeUnlockSeats(order.screeningId(), order.seatIds(), order.lockOwner()));
         return findOrder(userId, orderNo);
     }
 
     private Screening screening(long screeningId) {
         try {
+            LocalDateTime currentTime = now();
             Screening screening = jdbcTemplate.queryForObject(
                     "SELECT hall_id, price, start_time FROM screening WHERE id = ? AND status = 'SCHEDULED' "
                             + "AND movie_id IN (SELECT id FROM movie WHERE status IN ('UPCOMING', 'ON_SHELF', 'ON_SHOW') "
@@ -344,8 +377,8 @@ public class OrderService {
                             + "AND hall_id IN (SELECT h.id FROM hall h JOIN cinema c ON c.id = h.cinema_id "
                             + "WHERE h.status = 'ACTIVE' AND c.status = 'ACTIVE') FOR SHARE",
                     (rs, rowNum) -> new Screening(rs.getLong("hall_id"), rs.getBigDecimal("price"),
-                            rs.getObject("start_time", LocalDateTime.class)), screeningId, LocalDateTime.now(), LocalDateTime.now());
-            if (screening.startTime() == null || !screening.startTime().isAfter(LocalDateTime.now())) {
+                            rs.getObject("start_time", LocalDateTime.class)), screeningId, currentTime, currentTime);
+            if (screening.startTime() == null || !screening.startTime().isAfter(currentTime)) {
                 throw new BusinessException(409, "场次已停止售票");
             }
             return screening;
@@ -420,6 +453,40 @@ public class OrderService {
     private void unlockSeats(long screeningId, List<Long> seatIds, String owner) {
         seatIds.forEach(seatId -> redisTemplate.execute(UNLOCK_SCRIPT,
                 List.of(lockKey(screeningId, seatId)), owner));
+    }
+
+    private void safeUnlockSeats(long screeningId, List<Long> seatIds, String owner) {
+        try {
+            unlockSeats(screeningId, seatIds, owner);
+        } catch (RuntimeException exception) {
+            log.warn("释放场次 {} 座位锁失败，等待 TTL 自动过期: {}", screeningId, seatIds, exception);
+        }
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
+    }
+
+    private void runOnRollback(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        action.run();
+                    }
+                }
+            });
+        }
     }
 
     private long insertOrder(String orderNo, long userId, long screeningId, BigDecimal totalAmount, String lockOwner,

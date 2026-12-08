@@ -1,6 +1,7 @@
 """Private, nonsecret gateway identity and a strict whitelist for Agent diagnostics."""
 
 import hashlib
+from contextlib import suppress
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -65,10 +66,8 @@ class RuntimeVersion(BaseModel):
 def safe_diagnostics(packet: dict[str, Any]) -> dict[str, Any]:
     result = {}
     for key, schema in (("temporal_summary", TemporalSummary), ("runtime_version", RuntimeVersion)):
-        try:
+        with suppress(ValidationError):
             result[key] = schema.model_validate(packet.get(key)).model_dump(mode="json")
-        except ValidationError:
-            pass
     for key in ("tool_call_count", "step_count", "invalid_call_count", "model_call_count"):
         value = packet.get(key)
         if type(value) is int and 0 <= value <= 100:

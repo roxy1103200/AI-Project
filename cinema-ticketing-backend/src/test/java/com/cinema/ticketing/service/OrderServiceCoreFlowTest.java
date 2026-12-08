@@ -16,10 +16,15 @@ import org.springframework.jdbc.support.KeyHolder;
 
 import java.math.BigDecimal;
 import java.sql.ResultSet;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -159,6 +164,58 @@ class OrderServiceCoreFlowTest {
         orderService.createOrder(9L, "owner", new CreateOrderRequest(1L, List.of(11L), "request-1"));
 
         verify(publisher).scheduleCancellation(anyString(), eq(Duration.ofMinutes(5)));
+    }
+
+    @Test
+    void createOrderDefersCancellationMessageUntilTransactionCommits() throws Exception {
+        stubLockedUser();
+        when(jdbcTemplate.queryForList(startsWith("SELECT order_no"), eq(String.class), anyLong(), anyString()))
+                .thenReturn(List.of());
+        stubScreening(1L, 7L, new BigDecimal("42.00"), LocalDateTime.now().plusHours(2));
+        when(jdbcTemplate.queryForList(startsWith("SELECT id FROM seat"), eq(Long.class), any(Object[].class)))
+                .thenReturn(List.of(11L));
+        when(jdbcTemplate.queryForList(startsWith("SELECT oi.seat_id"), eq(Long.class), any(Object[].class)))
+                .thenReturn(List.of());
+        when(jdbcTemplate.queryForObject(startsWith("SELECT COUNT(*)"), eq(Integer.class), any(Object[].class)))
+                .thenReturn(1);
+        ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.multiGet(any(List.class))).thenReturn(List.of("owner"));
+        when(jdbcTemplate.update(any(PreparedStatementCreator.class), any(KeyHolder.class))).thenAnswer(invocation -> {
+            invocation.<KeyHolder>getArgument(1).getKeyList().add(Map.of("GENERATED_KEY", 20L));
+            return 1;
+        });
+        when(jdbcTemplate.queryForList(startsWith("SELECT oi.id"), any(Object[].class))).thenReturn(List.of());
+        stubOrderSnapshot("OANY", "UNPAID", LocalDateTime.now().plusHours(2));
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            orderService.createOrder(9L, "owner", new CreateOrderRequest(1L, List.of(11L), "request-tx-1"));
+            verify(publisher, never()).scheduleCancellation(anyString(), any(Duration.class));
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+            verify(publisher).scheduleCancellation(anyString(), eq(Duration.ofMinutes(5)));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void lockSeatsAlwaysUsesBeijingClockRegardlessOfInjectedClockZone() throws Exception {
+        Clock utcClock = Clock.fixed(Instant.parse("2026-10-18T10:00:00Z"), ZoneOffset.UTC);
+        OrderService fixedClockService = new OrderService(jdbcTemplate, redisTemplate, publisher, utcClock);
+        stubScreening(1L, 7L, new BigDecimal("42.00"), LocalDateTime.of(2026, 10, 18, 20, 0));
+        when(jdbcTemplate.queryForList(startsWith("SELECT id FROM seat"), eq(Long.class), any(Object[].class)))
+                .thenReturn(List.of(11L));
+        when(jdbcTemplate.queryForObject(startsWith("SELECT COUNT(*)"), eq(Integer.class), any(Object[].class)))
+                .thenReturn(1);
+        when(redisTemplate.execute(any(DefaultRedisScript.class), any(List.class), eq("owner"), anyString()))
+                .thenReturn(1L);
+
+        var result = fixedClockService.lockSeats("owner", 1L, List.of(11L));
+
+        assertEquals(LocalDateTime.of(2026, 10, 18, 18, 5), result.lockedUntil());
     }
 
     /** cancelOverdueOrder 只读一条 SQL：order_no → (id, screening_id, status, expire_at, lock_owner)。 */

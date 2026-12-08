@@ -3,13 +3,13 @@
 import calendar
 import re
 from contextlib import suppress
-from app.ticket_price import price_arguments
 from datetime import date, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from app.query_semantics import query_domains
+from app.ticket_price import price_arguments
 
 TimeTarget = Literal["release", "screening", "unspecified"]
 ResolvedTimeTarget = Literal["release", "screening"]

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+*.local
+.env
+.env.*
+!.env.example
+.vite/
+coverage/

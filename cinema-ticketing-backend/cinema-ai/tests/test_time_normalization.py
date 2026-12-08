@@ -262,21 +262,23 @@ class RelativeTimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_targets_and_choices_use_only_the_corresponding_filter(self) -> None:
         pending = (await understand(None, AMBIGUOUS_QUESTION, []))["clarification"]
         history = [{"role": "user", "content": AMBIGUOUS_QUESTION}, {"role": "assistant", "content": pending}]
-        for question, messages, prefix in (
-            ("本周新上映的悬疑片有哪些", [], "release"),
-            ("本周有票的悬疑片有哪些", [], "screening"),
-            ("新上映的", history, "release"),
-            ("前者", history, "release"),
-            ("有票的", history, "screening"),
-            ("第二个", history, "screening"),
+        for question, messages, prefix, expected_from in (
+            ("本周新上映的悬疑片有哪些", [], "release", "2026-10-12"),
+            ("本周有票的悬疑片有哪些", [], "screening", "2026-10-13"),
+            ("新上映的", history, "release", "2026-10-12"),
+            ("前者", history, "release", "2026-10-12"),
+            ("有票的", history, "screening", "2026-10-13"),
+            ("第二个", history, "screening", "2026-10-13"),
         ):
             with self.subTest(question=question):
                 state = await self.state(question, messages)
                 self.assertFalse(state["clarification"])
                 self.assertEqual(len(state["tasks"]), 1)
+                window = state["entities"]["temporal"]["windows"][0]
+                self.assertEqual((window["date_from"], window["date_to"]), ("2026-10-12", "2026-10-18"))
                 arguments = validate_arguments("recommend_movies", {}, state)
                 self.assertEqual(arguments["preference"], "悬疑")
-                self.assertEqual(arguments[f"{prefix}_date_from"], "2026-10-12")
+                self.assertEqual(arguments[f"{prefix}_date_from"], expected_from)
                 self.assertEqual(arguments[f"{prefix}_date_to"], "2026-10-18")
                 other = "release" if prefix == "screening" else "screening"
                 self.assertNotIn(f"{other}_date_from", arguments)

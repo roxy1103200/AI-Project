@@ -13,8 +13,8 @@ from app.react_agent import initial_state
 from app.react_tools import validate_arguments
 from app.task_progress import build_tasks, progress
 from evaluation.metrics import judge
-from tests.test_react_agent import ScriptedModel, decision, screening
 from tests.test_order_answers import sample
+from tests.test_react_agent import ScriptedModel, decision, screening
 
 
 def order_fact(status: str = "ISSUED", number: str = "") -> dict:

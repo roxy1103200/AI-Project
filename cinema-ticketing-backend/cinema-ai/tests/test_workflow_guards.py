@@ -15,8 +15,8 @@ from app.query_answers import policy_answer
 from app.react_agent import initial_state
 from app.reflection import ReflectionResult, grounded_revision
 from app.task_progress import build_tasks, progress, select_route
-from tests.test_react_agent import ScriptedModel, decision
 from tests.test_order_answers import sample
+from tests.test_react_agent import ScriptedModel, decision
 
 
 class WorkflowGuardTests(unittest.IsolatedAsyncioTestCase):

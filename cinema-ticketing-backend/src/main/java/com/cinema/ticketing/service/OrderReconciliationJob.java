@@ -2,11 +2,14 @@ package com.cinema.ticketing.service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -24,20 +27,28 @@ import java.util.List;
 public class OrderReconciliationJob {
 
     private static final Logger log = LoggerFactory.getLogger(OrderReconciliationJob.class);
+    private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
 
     /** 单次最多处理的订单数，避免积压时一次扫太久。 */
     private static final int BATCH_SIZE = 200;
 
     private final JdbcTemplate jdbcTemplate;
     private final OrderService orderService;
+    private final Clock clock;
     private com.cinema.ticketing.payment.PaymentService payments;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public void configurePayments(com.cinema.ticketing.payment.PaymentService payments) { this.payments = payments; }
 
+    @Autowired
     public OrderReconciliationJob(JdbcTemplate jdbcTemplate, OrderService orderService) {
+        this(jdbcTemplate, orderService, Clock.system(BEIJING));
+    }
+
+    public OrderReconciliationJob(JdbcTemplate jdbcTemplate, OrderService orderService, Clock clock) {
         this.jdbcTemplate = jdbcTemplate;
         this.orderService = orderService;
+        this.clock = clock.withZone(BEIJING);
     }
 
     @Scheduled(fixedDelayString = "${order.reconcile.fixed-delay-ms:60000}",
@@ -45,7 +56,7 @@ public class OrderReconciliationJob {
     public void cancelOverdueOrders() {
         List<String> orderNos = jdbcTemplate.queryForList(
                 "SELECT order_no FROM ticket_order WHERE status = 'UNPAID' AND expire_at <= ? ORDER BY id LIMIT ?",
-                String.class, LocalDateTime.now(), BATCH_SIZE);
+                String.class, LocalDateTime.now(clock), BATCH_SIZE);
         if (orderNos.isEmpty()) {
             return;
         }

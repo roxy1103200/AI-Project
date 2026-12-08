@@ -1,6 +1,7 @@
 """Private diagnostics retain only typed, nonsecret evaluation fields."""
 
 import unittest
+
 from app.runtime_info import safe_diagnostics
 
 

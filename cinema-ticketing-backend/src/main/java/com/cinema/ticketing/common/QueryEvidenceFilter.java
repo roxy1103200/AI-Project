@@ -10,12 +10,13 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingRequestWrapper;
 
-/** Bounded, private query evidence. Authentication material and free text are never captured. */
-@Component
+/**
+ * Bounded, private query evidence. Authentication material and free text are never captured.
+ * 注册方式见 {@link com.cinema.ticketing.config.WebFilterConfiguration}，避免 {@code @WebMvcTest} 切片扫描缺 Bean。
+ */
 public class QueryEvidenceFilter extends OncePerRequestFilter {
     private static final Set<String> FIELDS = Set.of("movieScope", "queryScope", "screeningDate", "screeningDateFrom", "screeningDateTo",
             "screeningHourFrom", "screeningHourTo", "releaseDateFrom", "releaseDateTo", "releaseDatePreferred", "movieId", "cinemaId", "page", "pageSize");

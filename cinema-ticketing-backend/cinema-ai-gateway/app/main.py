@@ -24,8 +24,8 @@ from app.config import (
 )
 from app.feedback import FeedbackInput, Snapshot, submit
 from app.protocol import event, read_events
-from app.store import ChatChannel, ConversationStore, Session
 from app.runtime_info import runtime_info, safe_diagnostics
+from app.store import ChatChannel, ConversationStore, Session
 
 COOKIE_NAME = "cinema_ai_session"
 MAX_ANSWER_SIZE = 40_000

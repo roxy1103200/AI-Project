@@ -1,26 +1,17 @@
 """Track requested business outcomes separately from a model's initial single intent."""
 
-# 导入当前步骤使用的模块或类型。
-# isort: off
 import re
 from datetime import date
-
-# 导入当前步骤使用的模块或类型。
 from typing import Any
 
-# 导入当前步骤使用的模块或类型。
 from app.intent import SCREENING_PATTERN, rule_plan
 from app.query_semantics import movie_fields, query_domains
-from app.time_normalization import time_arguments, recommendation_time_arguments
-# isort: on
+from app.time_normalization import recommendation_time_arguments, time_arguments
 
-# 为 `FACT_WORDS` 保存当前步骤所需的值。
 FACT_WORDS = ("导演", "片长", "时长", "多长", "谁导", "主演", "演员", "简介", "资料", "上映日期", "上映时间")
-# 为 `SEAT_WORDS` 保存当前步骤所需的值。
 SEAT_WORDS = ("座位", "空座", "空位", "选座", "余座", "还有座", "剩几个座")
 
 
-# 声明当前处理单元及其入口。
 def build_tasks(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Combine one understanding result with explicit outcome and dependency rules."""
     if state.get("clarification") or state.get("needs_clarification"):
@@ -120,160 +111,96 @@ def build_tasks(state: dict[str, Any]) -> list[dict[str, Any]]:
     return tasks
 
 
-# 声明当前处理单元及其入口。
 def screening_rows(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collect only this turn's validated discovery evidence in chronological order."""
-    # 为 `rows` 保存当前步骤所需的值。
     rows = {}
-    # 进入对应的循环、异常处理或资源管理分支。
     for item in observations:
-        # 检查 `if item["name"] == "search_screenings"`，据此选择当前处理分支。
         if item["name"] == "search_screenings":
-            # 为 `values` 保存当前步骤所需的值。
             values = item["data"]
-        # 检查 `elif item["name"] == "search_movies" and isinstance(item["data"], dict)`，据此选择当前处理分支。
         elif item["name"] == "search_movies" and isinstance(item["data"], dict):
-            # 为 `values` 保存当前步骤所需的值。
             values = [slot for movie in item["data"].get("items", []) for slot in movie.get("screenings", [])]
-        # 进入对应的循环、异常处理或资源管理分支。
         else:
-            # 结束本次循环并处理下一项。
             continue
-        # 进入对应的循环、异常处理或资源管理分支。
         for row in values:
-            # 检查 `if type(row.get("id")) is int`，据此选择当前处理分支。
             if type(row.get("id")) is int:
                 rows[row["id"]] = row
-    # 将当前计算结果返回给调用方。
     return sorted(rows.values(), key=lambda row: (row.get("start_time", ""), row["id"]))
 
 
-# 声明当前处理单元及其入口。
 def progress(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Resolve dependencies, selected seat IDs, and completion from validated observations."""
-    # 为 `observations` 保存当前步骤所需的值。
     observations = state.get("observations", [])
-    # 为 `result` 保存当前步骤所需的值。
     result = []
-    # 进入对应的循环、异常处理或资源管理分支。
     for task in state.get("tasks", []):
-        # 为 `current` 保存当前步骤所需的值。
         current = dict(task)
         current["status"] = "pending"
-        # 为 `matches` 保存当前步骤所需的值。
         matches = [
-            # 继续构造当前业务表达式或数据结构。
             item
-            # 进入对应的循环、异常处理或资源管理分支。
             for item in observations
-            # 检查 `if item["name"] == task["name"]`，据此选择当前处理分支。
             if item["name"] == task["name"]
-            # 继续构造当前业务表达式或数据结构。
             and all(
-                # 继续构造当前业务表达式或数据结构。
                 (
                     (item.get("task_id") is not None and item.get("task_id") == task.get("id"))
                     or str(item["arguments"].get(key, "")).lower() == str(value).lower()
                 )
-                # 进入对应的循环、异常处理或资源管理分支。
                 for key, value in task["arguments"].items()
             )
         ]
-        # 检查 `if task["name"] == "query_seats" and not task["arguments"]`，据此选择当前处理分支。
         if task["name"] == "query_seats" and not task["arguments"]:
-            # 为 `discovery` 保存当前步骤所需的值。
             discovery = any(item["name"] == "search_screenings" for item in observations)
-            # 为 `rows` 保存当前步骤所需的值。
             rows = screening_rows(observations)
-            # 检查 `if not discovery and not rows`，据此选择当前处理分支。
             if not discovery and not rows:
                 current["status"] = "blocked"
-            # 检查 `elif not rows`，据此选择当前处理分支。
             elif not rows:
                 current["status"] = "empty"
-            # 进入对应的循环、异常处理或资源管理分支。
             else:
-                # 为 `text` 保存当前步骤所需的值。
                 text = state["question"]
-                # 检查 `if re.search(r"第一场|首场|最早", text)`，据此选择当前处理分支。
                 if re.search(r"第一场|首场|最早", text):
-                    # 为 `rows` 保存当前步骤所需的值。
                     rows = rows[:1]
-                # 检查 `elif re.search(r"前[两二2]场", text)`，据此选择当前处理分支。
                 elif re.search(r"前[两二2]场", text):
-                    # 为 `rows` 保存当前步骤所需的值。
                     rows = rows[:2]
-                # 检查 `elif not re.search(r"逐场|每场|各场|所有场次|全部场次", text) and len(rows) > 1`，据此选择当前处理分支。
                 elif not re.search(r"逐场|每场|各场|所有场次|全部场次", text) and len(rows) > 1:
                     current["status"] = "clarify"
-                    # 为 `rows` 保存当前步骤所需的值。
                     rows = []
-                # 检查 `if rows`，据此选择当前处理分支。
                 if rows:
-                    # 进入对应的循环、异常处理或资源管理分支。
                     for row in rows:
-                        # 为 `number` 保存当前步骤所需的值。
                         number = row["id"]
-                        # 为 `done` 保存当前步骤所需的值。
                         done = any(
                             item["name"] == "query_seats" and item["arguments"]["screening_id"] == number
-                            # 进入对应的循环、异常处理或资源管理分支。
                             for item in observations
                         )
-                        # 继续构造当前业务表达式或数据结构。
                         result.append(
-                            # 继续构造当前业务表达式或数据结构。
                             {
-                                # 补充当前表达式的 `**task` 参数或元素。
                                 **task,
-                                # 设置当前结构中的 `arguments` 字段。
                                 "id": f"{task['id']}:{number}",
                                 "arguments": {"screening_id": number},
-                                # 设置当前结构中的 `label` 字段。
                                 "label": f"查询场次 {number} 的座位",
-                                # 设置当前结构中的 `status` 字段。
                                 "status": "done" if done else "pending",
                             }
                         )
-                    # 结束本次循环并处理下一项。
                     continue
-        # 检查 `elif matches`，据此选择当前处理分支。
         elif matches:
             current["status"] = "done"
-        # 继续构造当前业务表达式或数据结构。
         result.append(current)
-    # 将当前计算结果返回给调用方。
     return result
 
 
-# 声明当前处理单元及其入口。
 def is_complete(state: dict[str, Any]) -> bool:
     """Stop once every explicit outcome has evidence or an authoritative empty result."""
-    # 为 `items` 保存当前步骤所需的值。
     items = progress(state)
-    # 将当前计算结果返回给调用方。
     return bool(items) and all(item["status"] in ("done", "empty") for item in items)
 
 
-# 声明当前处理单元及其入口。
 def next_call(state: dict[str, Any]) -> dict[str, Any] | None:
     """Offer one bounded recovery action when a model finishes before its requested work."""
-    # 进入对应的循环、异常处理或资源管理分支。
     for task in progress(state):
-        # 检查 `if task["status"] == "clarify"`，据此选择当前处理分支。
         if task["status"] == "clarify":
-            # 将当前计算结果返回给调用方。
             return {"name": "ask_user", "args": {"question": "查询到多个场次，请提供要查询座位的场次编号。"}}
-        # 检查 `if task["status"] == "pending"`，据此选择当前处理分支。
         if task["status"] == "pending":
-            # 为 `args` 保存当前步骤所需的值。
             args = dict(task["arguments"])
-            # 检查 `if task["name"] == "query_ticket_policy"`，据此选择当前处理分支。
             if task["name"] == "query_ticket_policy":
                 args["question"] = state["question"]
-            # 将当前计算结果返回给调用方。
             return {"name": task["name"], "args": args}
-    # 将当前计算结果返回给调用方。
     return None
 
 

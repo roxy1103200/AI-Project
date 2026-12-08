@@ -7,8 +7,8 @@ from typing import Any
 
 from app.intent_classifier import predict_intent
 from app.query_semantics import movie_fields, policy_kind, prose, query_domains
-from app.time_normalization import references_recommendations, temporal_clarification
 from app.ticket_price import invalid_ticket_budget, unsupported_ticket_budget
+from app.time_normalization import references_recommendations, temporal_clarification
 
 
 def preliminary_route(rules: Any, question: str, history: list[dict[str, str]], *, unfiltered: bool = False) -> tuple[str, str]:

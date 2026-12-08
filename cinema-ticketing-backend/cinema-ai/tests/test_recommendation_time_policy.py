@@ -4,14 +4,13 @@ import unittest
 from datetime import date
 from unittest.mock import AsyncMock, Mock, patch
 
+from app.failures import CinemaQueryError
 from app.intent import rule_plan, understand
 from app.query_answers import recommendation_answer, screening_answer, valid_release_result
 from app.react_agent import initial_state
 from app.react_tools import validate_arguments
-from app.failures import CinemaQueryError
 from app.task_progress import build_tasks
 from app.time_normalization import references_recommendations
-
 
 TODAY = date(2026, 10, 17)
 QUESTION = "给我推荐最近一周的电影"
@@ -112,17 +111,26 @@ class RecommendationTimePolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_c01_c02_corrections_replace_assumed_release_filter(self) -> None:
         history = await self.history("给我推荐最近一周的悬疑电影")
-        for question, start, end, scope in (
-            ("我是说按观影日期", "2026-10-11", "2026-10-17", "scheduled"),
-            ("我是说这周有票的", "2026-10-12", "2026-10-18", "bookable"),
+        for question, raw_start, raw_end, eff_start, eff_end, scope in (
+            ("我是说按观影日期", "2026-10-11", "2026-10-17", "2026-10-17", "2026-10-17", "scheduled"),
+            ("我是说这周有票的", "2026-10-12", "2026-10-18", "2026-10-17", "2026-10-18", "bookable"),
         ):
             with self.subTest(question=question):
                 result = await self.plan(question, history)
                 self.assertFalse(result["clarification"])
                 entities = result["entities"]
                 self.assertIsNone(entities["release_date_from"])
-                self.assertEqual(entities["screening_date_from"], start)
-                self.assertEqual(entities["screening_date_to"], end)
+                window = entities["temporal"]["windows"][0]
+                self.assertEqual((window["date_from"], window["date_to"]), (raw_start, raw_end))
+                self.assertEqual(entities["temporal"]["effective_screening_date_from"], eff_start)
+                self.assertEqual(entities["temporal"]["effective_screening_date_to"], eff_end)
+                if eff_start == eff_end:
+                    self.assertEqual(entities["screening_date"], eff_start)
+                    self.assertIsNone(entities["screening_date_from"])
+                    self.assertIsNone(entities["screening_date_to"])
+                else:
+                    self.assertEqual(entities["screening_date_from"], eff_start)
+                    self.assertEqual(entities["screening_date_to"], eff_end)
                 self.assertEqual(entities["screening_scope"], scope)
                 self.assertEqual(entities["preference"], "悬疑")
 
@@ -230,3 +238,15 @@ class RecommendationTimePolicyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("片名", result["clarification"])
         state = {**initial_state(2, "new-account", "这些电影今晚有票吗", []), **result}
         self.assertEqual(build_tasks(state), [])
+
+    async def test_v3_bookable_direction_and_historical_guard(self) -> None:
+        budget = await self.plan("近一周15块钱以下的电影推荐")
+        self.assertFalse(budget["clarification"])
+        window = budget["entities"]["temporal"]["windows"][0]
+        self.assertTrue(window["assumed_direction"])
+        self.assertEqual((window["date_from"], window["date_to"]), ("2026-10-17", "2026-10-23"))
+        self.assertEqual(budget["entities"]["max_ticket_price"], "15.00")
+
+        historical = await self.plan("过去一周15元以内的场次")
+        self.assertTrue(historical["clarification"])
+        self.assertEqual(historical["entities"]["temporal"]["bookable_window_issue"], "historical_request")

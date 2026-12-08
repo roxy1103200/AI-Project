@@ -1,7 +1,9 @@
 package com.cinema.ticketing.config;
 
+import com.cinema.ticketing.common.QueryEvidenceFilter;
 import com.cinema.ticketing.common.RateLimitFilter;
 import com.cinema.ticketing.service.RateLimitService;
+import com.cinema.ticketing.service.RuntimeDiagnostics;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -22,5 +24,10 @@ public class WebFilterConfiguration {
                                            @Value("${rate-limit.requests-per-minute:120}") int requestLimit,
                                            @Value("${rate-limit.trusted-proxy-header:cinema-nginx}") String trustedProxyHeader) {
         return new RateLimitFilter(rateLimitService, objectMapper, requestLimit, trustedProxyHeader);
+    }
+
+    @Bean
+    public QueryEvidenceFilter queryEvidenceFilter(RuntimeDiagnostics diagnostics, ObjectMapper mapper) {
+        return new QueryEvidenceFilter(diagnostics, mapper);
     }
 }
