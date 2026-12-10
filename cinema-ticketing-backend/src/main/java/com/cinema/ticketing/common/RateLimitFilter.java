@@ -6,17 +6,23 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Map;
 
 /**
  * 注册方式见 {@link com.cinema.ticketing.config.WebFilterConfiguration}，不再用 {@code @Component} 扫描。
  */
 public class RateLimitFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
     private final RateLimitService rateLimitService;
     private final ObjectMapper objectMapper;
@@ -42,7 +48,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         String clientKey = request.getRemoteAddr();
-        if (trustedProxyHeader.equals(request.getHeader("X-Trusted-Proxy"))) {
+        String proxyHeader = request.getHeader("X-Trusted-Proxy");
+        if (trustedProxyHeader != null && !trustedProxyHeader.isBlank() && proxyHeader != null
+                && MessageDigest.isEqual(
+                        trustedProxyHeader.getBytes(StandardCharsets.UTF_8),
+                        proxyHeader.getBytes(StandardCharsets.UTF_8))) {
             String realIp = request.getHeader("X-Real-IP");
             if (realIp != null && !realIp.isBlank()) {
                 clientKey = realIp.trim();
@@ -58,6 +68,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
             }
         } catch (RuntimeException exception) {
             // Redis is a protection mechanism; a Redis outage must not make the API unavailable.
+            log.warn("Rate limit check degraded open for client={} path={}: {}",
+                    clientKey, request.getRequestURI(), exception.getMessage());
         }
         filterChain.doFilter(request, response);
     }

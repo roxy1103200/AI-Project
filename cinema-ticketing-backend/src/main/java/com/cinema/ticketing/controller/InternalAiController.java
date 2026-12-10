@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.math.BigDecimal;
 import java.util.List;
@@ -188,7 +190,10 @@ public class InternalAiController {
     }
 
     private void verify(String token) {
-        if (!internalToken.equals(token)) {
+        if (internalToken == null || internalToken.isBlank() || token == null
+                || !MessageDigest.isEqual(
+                        internalToken.getBytes(StandardCharsets.UTF_8),
+                        token.getBytes(StandardCharsets.UTF_8))) {
             throw new BusinessException(401, "无效的内部服务凭证");
         }
     }
