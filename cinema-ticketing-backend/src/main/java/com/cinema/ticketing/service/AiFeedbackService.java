@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import jakarta.validation.constraints.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,7 +36,7 @@ public class AiFeedbackService {
 
     @Transactional
     public void save(FeedbackInput input) {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         jdbc.update("""
                 INSERT INTO ai_message_feedback(message_id,session_id,user_id,provider,provider_message_id,
                     question,normalized_question,answer,intent,confidence,intent_source,entities_json,tool_calls_json,
@@ -93,6 +94,6 @@ public class AiFeedbackService {
     public void review(long id, String status, String note, long adminId) {
         if (!Set.of("OPEN", "RESOLVED").contains(status)) throw new BusinessException(400, "无效的处理状态");
         if (jdbc.update("UPDATE ai_message_feedback SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?",
-                status, note.trim(), adminId, LocalDateTime.now(), id) == 0) throw new BusinessException(404, "反馈不存在");
+                status, note.trim(), adminId, CinemaClock.now(), id) == 0) throw new BusinessException(404, "反馈不存在");
     }
 }

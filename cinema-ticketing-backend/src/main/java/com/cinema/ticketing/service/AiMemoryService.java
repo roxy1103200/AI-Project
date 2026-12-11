@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 
 import jakarta.validation.constraints.*;
@@ -55,7 +56,7 @@ public class AiMemoryService {
                         userId)
                 >= 200) throw new BusinessException(400, "最多保存 200 条记忆，请先整理旧记忆");
         String id = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         jdbc.update(
                 "INSERT INTO"
                     + " ai_user_memory(id,user_id,channel,category,content,source_kind,source_message_id,version,status,created_at,updated_at)"
@@ -83,18 +84,18 @@ public class AiMemoryService {
                             + " user_id=? AND channel='AGENT' AND status='ACTIVE' AND version=?",
                         input.content().trim(),
                         input.category(),
-                        LocalDateTime.now(),
+                        CinemaClock.now(),
                         id,
                         userId,
                         input.version());
         if (changed == 0) stale(userId, id);
-        enqueue(id, input.version() + 1, LocalDateTime.now());
+        enqueue(id, input.version() + 1, CinemaClock.now());
         return Map.of("id", id, "version", input.version() + 1);
     }
 
     @Transactional
     public void delete(long userId, String id, int version) {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         int changed =
                 jdbc.update(
                         "UPDATE ai_user_memory SET"
@@ -127,7 +128,7 @@ public class AiMemoryService {
     /** 同一记忆的事件按序领取；过期租约可重新领取，迟到的确认不能覆盖新租约。 */
     @Transactional
     public List<Map<String, Object>> claim() {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         var events =
                 jdbc.queryForList(
                         "SELECT o.id,o.memory_id,o.version FROM ai_memory_index_outbox o WHERE"
@@ -171,10 +172,10 @@ public class AiMemoryService {
                             + " state=?,available_at=?,lease_token=NULL,lease_until=NULL WHERE id=?"
                             + " AND state='RUNNING' AND lease_token=? AND lease_until>?",
                         ack.success() ? "DONE" : "PENDING",
-                        LocalDateTime.now().plusSeconds(30),
+                        CinemaClock.now().plusSeconds(30),
                         id,
                         ack.leaseToken().toString(),
-                        LocalDateTime.now());
+                        CinemaClock.now());
         if (changed == 0) throw new BusinessException(409, "索引任务租约已更新");
     }
 
@@ -185,7 +186,7 @@ public class AiMemoryService {
                 "UPDATE ai_memory_index_outbox SET state='PENDING',available_at=? WHERE"
                     + " state='DONE' AND id IN (SELECT latest_id FROM (SELECT MAX(id) latest_id"
                     + " FROM ai_memory_index_outbox GROUP BY memory_id) latest)",
-                LocalDateTime.now());
+                CinemaClock.now());
     }
 
     private void enqueue(String id, int version, LocalDateTime now) {

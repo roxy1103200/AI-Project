@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import com.cinema.ticketing.common.SellableScreenings;
 import com.cinema.ticketing.common.ReviewEligibility;
@@ -47,7 +48,7 @@ public class CatalogService {
                     + "s.end_time, s.price, s.status FROM screening s "
                     + "JOIN movie m ON m.id = s.movie_id JOIN hall h ON h.id = s.hall_id "
                     + "JOIN cinema c ON c.id = h.cinema_id WHERE " + SellableScreenings.WHERE
-                    + " ORDER BY s.start_time, s.id", LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now());
+                    + " ORDER BY s.start_time, s.id", CinemaClock.now(), CinemaClock.now(), CinemaClock.now());
         }
         ResourceDefinition definition = definition(resource);
         if ("movies".equals(resource)) return jdbcTemplate.queryForList(
@@ -147,7 +148,7 @@ public class CatalogService {
     public List<Map<String, Object>> publicSchedule(LocalDate from, LocalDate to) {
         long days = java.time.temporal.ChronoUnit.DAYS.between(from, to);
         if (days < 1 || days > 31) throw new BusinessException(400, "排期查询周期须为 1～31 天");
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         return jdbcTemplate.queryForList("SELECT s.id,s.movie_id,s.hall_id,s.start_time,s.end_time,s.price,s.status, "
                 + "m.title movie_title,m.duration,m.sale_start_time,m.sale_end_time, "
                 + "h.name hall_name,c.id cinema_id,c.name cinema_name, "

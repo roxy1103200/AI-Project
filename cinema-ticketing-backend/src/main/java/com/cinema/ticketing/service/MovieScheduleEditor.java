@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -146,12 +147,12 @@ final class MovieScheduleEditor {
         Integer outside = jdbc.queryForObject("SELECT COUNT(*) FROM screening s JOIN movie m ON m.id=s.movie_id "
                 + "WHERE m.id=? AND s.status='SCHEDULED' AND s.start_time>? "
                 + "AND ((m.sale_start_time IS NOT NULL AND s.start_time<m.sale_start_time) "
-                + "OR (m.sale_end_time IS NOT NULL AND s.end_time>m.sale_end_time))", Integer.class, movieId, LocalDateTime.now());
+                + "OR (m.sale_end_time IS NOT NULL AND s.end_time>m.sale_end_time))", Integer.class, movieId, CinemaClock.now());
         if (outside != null && outside > 0) throw new BusinessException(400, "未来场次必须完整位于影片上架周期内，请同时调整周期或场次");
     }
 
     private void validate(Slot slot, Map<String, Object> movie) {
-        if (!slot.start().isAfter(LocalDateTime.now())) throw new BusinessException(400, "新增或修改的场次必须在未来开场");
+        if (!slot.start().isAfter(CinemaClock.now())) throw new BusinessException(400, "新增或修改的场次必须在未来开场");
         int duration = ((Number) movie.get("duration")).intValue();
         if (!slot.end().equals(slot.start().plusMinutes(duration + 20L))) {
             throw new BusinessException(400, "场次占用结束时间必须为开场时间加影片片长，再加 20 分钟周转时间");

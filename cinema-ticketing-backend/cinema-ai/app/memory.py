@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -14,6 +15,19 @@ COLLECTION = "agent_user_memory_v1"
 MODEL = "BAAI/bge-small-zh-v1.5"
 MODEL_REVISION = "7999e1d3359715c523056ef9478215996d62a620"
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
+DEFAULT_RECALL_TIMEOUT_SECONDS = 0.8
+DEFAULT_VECTOR_COOLDOWN_SECONDS = 30.0
+
+
+def _bounded_float(name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
 
 
 class MemoryIndex:
@@ -94,6 +108,7 @@ class UserMemory:
     def __init__(self, java: JavaApiClient, index: MemoryIndex | None = None) -> None:
         self.java = java
         self.index = index or MemoryIndex()
+        self._vector_cooldown_until = 0.0
 
     async def recall(self, user_id: int, question: str) -> list[dict[str, Any]]:
         """Fail open for ordinary queries; use current SQL preferences if indexing is down."""
@@ -103,8 +118,13 @@ class UserMemory:
             active = await self.java.get("/internal/ai/memories", {"userId": user_id})
             if not active:
                 return []
+            if time.monotonic() < self._vector_cooldown_until:
+                return active[:5]
+            timeout_seconds = _bounded_float(
+                "MEMORY_RECALL_TIMEOUT_SECONDS", DEFAULT_RECALL_TIMEOUT_SECONDS, 0.05, 10.0
+            )
             try:
-                async with asyncio.timeout(4):
+                async with asyncio.timeout(timeout_seconds):
                     collection = await self.index.connect()
                     vector = await self.index.encode(question, query=True)
                     results = await collection.query(
@@ -126,7 +146,16 @@ class UserMemory:
                     if verified:
                         return verified[:5]
             except Exception as exc:
-                logger.warning("Memory vector recall unavailable (%s); using SQL", type(exc).__name__)
+                cooldown = _bounded_float(
+                    "MEMORY_VECTOR_COOLDOWN_SECONDS", DEFAULT_VECTOR_COOLDOWN_SECONDS, 0.0, 300.0
+                )
+                if cooldown > 0:
+                    self._vector_cooldown_until = time.monotonic() + cooldown
+                logger.warning(
+                    "Memory vector recall unavailable (%s); cooling down %.1fs and using SQL",
+                    type(exc).__name__,
+                    cooldown,
+                )
             # Re-read SQL: an earlier snapshot may have been deleted while encoding.
             return (await self.java.get("/internal/ai/memories", {"userId": user_id}))[:5]
         except Exception as exc:

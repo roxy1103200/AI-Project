@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Set;
@@ -117,22 +118,48 @@ public class PaymentService {
 
     public void notification(Map<String, String> parameters) {
         if (!channel.verify(parameters)) throw new BusinessException(400, "支付通知验签失败");
-        PaymentStore.Payment payment = store.find(parameters.get("out_trade_no"));
+        String outTradeNo = parameters.get("out_trade_no");
+        if (outTradeNo == null || outTradeNo.isBlank()) throw new BusinessException(400, "支付通知缺少商户订单号");
+        PaymentStore.Payment payment = store.find(outTradeNo);
         if (!payment.appId().equals(parameters.get("app_id")) || !payment.sellerId().equals(parameters.get("seller_id"))
                 || !"SANDBOX".equals(payment.environment())) throw new BusinessException(400, "支付通知身份不一致");
-        BigDecimal amount = new BigDecimal(parameters.getOrDefault("total_amount", "0"));
+        BigDecimal amount = parseAmount(parameters.get("total_amount"));
         if (payment.amount().compareTo(amount) != 0) throw new BusinessException(400, "支付通知金额不一致");
         String status = parameters.get("trade_status");
-        if (!Set.of("TRADE_SUCCESS", "TRADE_FINISHED", "WAIT_BUYER_PAY", "TRADE_CLOSED").contains(status)) {
+        if (status == null || !Set.of("TRADE_SUCCESS", "TRADE_FINISHED", "WAIT_BUYER_PAY", "TRADE_CLOSED").contains(status)) {
             throw new BusinessException(400, "支付通知状态不支持");
         }
         if ("TRADE_SUCCESS".equals(status) || "TRADE_FINISHED".equals(status)) {
-            LocalDateTime paidAt = LocalDateTime.parse(parameters.get("gmt_payment"), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            LocalDateTime paidAt = parsePaymentTime(parameters.get("gmt_payment"), payment.paymentNo());
             seats.release(store.confirmPaid(payment.paymentNo(), new PaymentChannel.Trade(status, payment.paymentNo(),
                     parameters.get("trade_no"), amount, paidAt)));
         }
         // Closed notifications can also describe a full refund; never overwrite a received payment here.
         store.recordNotice(payment, parameters.get("notify_id"), status);
+    }
+
+    private BigDecimal parseAmount(String rawAmount) {
+        if (rawAmount == null || rawAmount.isBlank()) {
+            throw new BusinessException(400, "支付通知金额格式无效");
+        }
+        try {
+            return new BigDecimal(rawAmount.trim());
+        } catch (NumberFormatException exception) {
+            throw new BusinessException(400, "支付通知金额格式无效");
+        }
+    }
+
+    private LocalDateTime parsePaymentTime(String rawTime, String paymentNo) {
+        if (rawTime == null || rawTime.isBlank()) {
+            log.warn("支付通知缺少 gmt_payment，回退使用当前北京时间：支付单 {}", paymentNo);
+            return PaymentStore.now();
+        }
+        try {
+            return LocalDateTime.parse(rawTime.trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        } catch (DateTimeParseException exception) {
+            log.warn("支付通知 gmt_payment 格式异常（{}），回退使用当前北京时间：支付单 {}", rawTime, paymentNo);
+            return PaymentStore.now();
+        }
     }
 
     private String errorCode(RuntimeException exception) {

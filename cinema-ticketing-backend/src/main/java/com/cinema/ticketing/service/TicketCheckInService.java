@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import com.cinema.ticketing.common.JdbcTimes;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -20,7 +21,7 @@ public class TicketCheckInService {
         Map<String, Object> order = order(orderNo, false);
         order.put("items", JdbcTimes.asLocalDateTimes(jdbc.queryForList("SELECT i.id,i.ticket_status,i.checked_in_at,i.checked_in_by,"
                 + "s.seat_code FROM order_item i JOIN seat s ON s.id=i.seat_id WHERE i.order_id=? ORDER BY i.id", order.get("id"))));
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         LocalDateTime start = JdbcTimes.asLocalDateTime(order.get("start_time"));
         LocalDateTime end = start.plusMinutes(((Number) order.get("duration")).longValue());
         var decision = TicketCheckInPolicy.evaluate((String) order.get("status"),
@@ -42,7 +43,7 @@ public class TicketCheckInService {
         if (selected.stream().anyMatch(item -> !List.of("ISSUED", "VALID").contains(item.get("ticket_status"))))
             throw new BusinessException(409, "取消或退票的电影票不能验票");
         if (selected.stream().allMatch(item -> item.get("checked_in_at") != null)) return lookup(orderNo);
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         LocalDateTime start = JdbcTimes.asLocalDateTime(order.get("start_time"));
         if (now.isBefore(start.minusMinutes(15)) || !now.isBefore(start.plusMinutes(((Number) order.get("duration")).longValue())))
             throw new BusinessException(409, "不在验票时段：开场前 15 分钟至影片放映结束");

@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import com.cinema.ticketing.common.JdbcTimes;
 import com.cinema.ticketing.common.ReviewEligibility;
@@ -65,7 +66,7 @@ public class MovieReviewService {
         var own = jdbc.queryForList("SELECT status FROM movie_review WHERE movie_id=? AND user_id=? FOR UPDATE", movieId, userId);
         if (!own.isEmpty() && "HIDDEN".equals(own.getFirst().get("status")))
             throw new BusinessException(403, "这条影评已被管理员隐藏，请联系影院处理或删除原评价");
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         jdbc.update("INSERT INTO movie_review(movie_id,user_id,rating,content,status,created_at,updated_at) "
                         + "VALUES(?,?,?,?,'PENDING',?,?) ON DUPLICATE KEY UPDATE rating=?,content=?,status='PENDING',"
                         + "revision=revision+1,moderation_note='',moderated_by=NULL,moderated_at=NULL,updated_at=?",
@@ -82,7 +83,7 @@ public class MovieReviewService {
     public void like(long movieId, long reviewId, long userId, boolean liked) {
         Map<String, Object> review = requirePublicReview(movieId, reviewId, true);
         if (((Number) review.get("user_id")).longValue() == userId) throw new BusinessException(400, "不能给自己的影评点赞");
-        if (liked) jdbc.update("INSERT IGNORE INTO movie_review_like(review_id,user_id,created_at) VALUES(?,?,?)", reviewId, userId, LocalDateTime.now());
+        if (liked) jdbc.update("INSERT IGNORE INTO movie_review_like(review_id,user_id,created_at) VALUES(?,?,?)", reviewId, userId, CinemaClock.now());
         else jdbc.update("DELETE FROM movie_review_like WHERE review_id=? AND user_id=?", reviewId, userId);
     }
 
@@ -103,7 +104,7 @@ public class MovieReviewService {
         requirePublicReview(movieId, reviewId, true);
         long total = jdbc.queryForObject("SELECT COUNT(*) FROM movie_review_reply WHERE review_id=? AND user_id=?", Long.class, reviewId, userId);
         if (total >= 20) throw new BusinessException(429, "同一影评最多保留 20 条回复，请先整理已有回复");
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         jdbc.update("INSERT INTO movie_review_reply(review_id,user_id,content,status,created_at,updated_at) VALUES(?,?,?,'PENDING',?,?)",
                 reviewId, userId, content.trim(), now, now);
     }
@@ -128,7 +129,7 @@ public class MovieReviewService {
         String key = (replyId == null ? "REVIEW:" + reviewId : "REPLY:" + replyId) + ":" + target.get("revision");
         jdbc.update("INSERT IGNORE INTO movie_review_report(review_id,reply_id,target_key,target_revision,user_id,reason,content,"
                         + "reported_content,created_at) VALUES(?,?,?,?,?,?,?,?,?)", reviewId, replyId, key, target.get("revision"),
-                userId, reason, content.trim(), target.get("content"), LocalDateTime.now());
+                userId, reason, content.trim(), target.get("content"), CinemaClock.now());
     }
 
     private List<Long> qualifiedOrders(long movieId, long userId, boolean lock) {

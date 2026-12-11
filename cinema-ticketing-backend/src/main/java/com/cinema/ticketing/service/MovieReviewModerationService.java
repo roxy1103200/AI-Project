@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import com.cinema.ticketing.common.JdbcTimes;
 import com.cinema.ticketing.common.ReviewEligibility;
@@ -95,7 +96,7 @@ public class MovieReviewModerationService {
             apply(kind, target, revision, "HIDDEN", note, adminId);
         }
         jdbc.update("UPDATE movie_review_report SET status=?,resolution_note=?,resolved_by=?,resolved_at=? WHERE id=?",
-                status, note.trim(), adminId, LocalDateTime.now(), reportId);
+                status, note.trim(), adminId, CinemaClock.now(), reportId);
     }
 
     private void apply(String kind, Map<String, Object> target, long revision, String status, String note, long adminId) {
@@ -103,7 +104,7 @@ public class MovieReviewModerationService {
         if (((Number) target.get("revision")).longValue() != revision) throw new BusinessException(409, "内容已变化，请刷新后再审核");
         if (("HIDDEN".equals(status) || "REJECTED".equals(status)) && explanation.isBlank())
             throw new BusinessException(400, "拒绝或隐藏需填写原因（1～1000 字）；审核通过可留空");
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = CinemaClock.now();
         jdbc.update("UPDATE " + table(kind) + " SET status=?,revision=revision+1,moderation_note=?,moderated_by=?,moderated_at=? WHERE id=?",
                 status, explanation, adminId, now, target.get("id"));
         jdbc.update("INSERT INTO movie_review_moderation(target_kind,target_id,target_revision,from_status,to_status,content_snapshot,"

@@ -1,5 +1,6 @@
 package com.cinema.ticketing.service;
 
+import com.cinema.ticketing.common.CinemaClock;
 import com.cinema.ticketing.common.BusinessException;
 import jakarta.validation.constraints.*;
 import org.springframework.cache.annotation.CacheEvict;
@@ -167,9 +168,9 @@ public class HallSeatService {
         String sql=structural ? "SELECT COUNT(*) FROM order_item WHERE seat_id IN ("+placeholders+")"
                 : "SELECT COUNT(*) FROM order_item oi JOIN ticket_order o ON o.id=oi.order_id JOIN screening s ON s.id=o.screening_id "
                 + "WHERE oi.seat_id IN ("+placeholders+") AND o.status IN ('UNPAID','PAID','ISSUED','REFUNDING') AND s.end_time>?";
-        if(!structural) arguments.add(LocalDateTime.now());
+        if(!structural) arguments.add(CinemaClock.now());
         if(count(sql,arguments.toArray())>0) throw new BusinessException(409,structural?"已有订单记录的座位不能移动、重命名或删除":"部分座位有未结束场次的有效订单，暂不能修改");
-        var screenings=jdbc.queryForList("SELECT id FROM screening WHERE hall_id=? AND status='SCHEDULED' AND end_time>? LIMIT 501",Long.class,hallId,LocalDateTime.now());
+        var screenings=jdbc.queryForList("SELECT id FROM screening WHERE hall_id=? AND status='SCHEDULED' AND end_time>? LIMIT 501",Long.class,hallId,CinemaClock.now());
         if(screenings.size()>500) throw new BusinessException(409,"该影厅活跃排期过多，请先处理排期");
         var keys=new ArrayList<String>(512);
         for(long screening:screenings) for(long id:ids) {
@@ -185,12 +186,12 @@ public class HallSeatService {
     }
     private void requireCapacityMutable(long hallId) {
         if (!jdbc.queryForList("SELECT cap.screening_id FROM screening_capacity_snapshot cap JOIN screening s ON s.id=cap.screening_id "
-                + "WHERE s.hall_id=? AND s.status='SCHEDULED' AND s.end_time>? LIMIT 1", hallId, LocalDateTime.now()).isEmpty()) {
+                + "WHERE s.hall_id=? AND s.status='SCHEDULED' AND s.end_time>? LIMIT 1", hallId, CinemaClock.now()).isEmpty()) {
             throw new BusinessException(409, "影厅存在已锁定可售容量的未结束场次，请在场次结束后调整座位布局");
         }
     }
     private void requireNoFutureScreenings(long hallId) {
-        if(count("SELECT COUNT(*) FROM screening WHERE hall_id=? AND status='SCHEDULED' AND end_time>?",hallId,LocalDateTime.now())>0)
+        if(count("SELECT COUNT(*) FROM screening WHERE hall_id=? AND status='SCHEDULED' AND end_time>?",hallId,CinemaClock.now())>0)
             throw new BusinessException(409,"影厅还有未结束排期，需先处理排期再停用");
     }
     private Map<String,Object> findHall(long id,boolean lock) {
